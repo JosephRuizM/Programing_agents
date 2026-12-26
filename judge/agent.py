@@ -4,9 +4,35 @@ from pydantic import BaseModel
 from google import genai
 from google.genai import types
 from judge.tools import guardar_y_ejecutar_codigo
+import time
+from google.genai.errors import ServerError
+
+
 
 load_dotenv()
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+
+
+def llamar_gemini_resiliente(client, contents, config):
+    """Intenta con gemini-2.5-flash y, si hay saturación (503), cambia a modelos de respaldo."""
+    modelos = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+
+    for intento in range(3):
+        for modelo in modelos:
+            try:
+                return client.models.generate_content(
+                    model=modelo,
+                    contents=contents,
+                    config=config
+                )
+            except ServerError as e:
+                if "503" in str(e) or "429" in str(e):
+                    print(f"⚠️ Servidor saturado ({modelo}), reintentando con respaldo en 3s...")
+                    time.sleep(3)
+                    continue
+                raise e
+    raise RuntimeError("Todos los modelos de Gemini están temporalmente saturados. Intenta en un minuto.")
+
 
 class VeredictoJuez(BaseModel):
     aprobado: bool
