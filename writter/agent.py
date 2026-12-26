@@ -1,19 +1,27 @@
 import os
 import time
+import requests
 from dotenv import load_dotenv
+from pydantic import BaseModel
 from google import genai
 from google.genai import types
 from ddgs import DDGS
-import requests
-import time
-from google.genai.errors import ServerError
+from resilence import llamar_gemini_seguro
 
 load_dotenv()
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 
+class ArchivoCodigo(BaseModel):
+    ruta_relativa: str  # Ej: "solucion.py", "backend/main.py", "frontend/index.html", "test_sistema.py"
+    contenido: str
+
+class ProyectoGenerado(BaseModel):
+    archivos: list[ArchivoCodigo]
+    comando_prueba: str  # Ej: "python solucion.py --test", "python test_sistema.py", "g++ -Wall solucion.cpp -o app.exe && app.exe"
+
 def buscar_internet(consulta: str) -> str:
-    """Busca información técnica, documentación o datos reales en internet."""
-    print(f"🔍 [Writer - Web] Buscando información: '{consulta}'...")
+    """Busca documentación técnica, APIs o datos reales en internet."""
+    print(f"🔍 [Writer - Web] Investigando: '{consulta}'...")
     try:
         time.sleep(0.8)
         resultados = DDGS().text(consulta, max_results=4)
@@ -22,8 +30,8 @@ def buscar_internet(consulta: str) -> str:
         return f"Sin resultados web: {e}"
 
 def buscar_imagenes(consulta_ingles: str) -> str:
-    """Busca URLs directas de imágenes reales verificadas junto con su título descriptivo."""
-    print(f"🖼️  [Writer - Imágenes] Buscando fotos para: '{consulta_ingles}'...")
+    """Busca URLs directas de imágenes reales verificadas junto con su título."""
+    print(f"  [Writer - Imágenes] Buscando fotos para: '{consulta_ingles}'...")
     try:
         time.sleep(1.0)
         resultados = DDGS().images(consulta_ingles, max_results=6)
@@ -36,7 +44,6 @@ def buscar_imagenes(consulta_ingles: str) -> str:
             if not url:
                 continue
             try:
-                # Verifica rápidamente que el enlace cargue y no esté bloqueado (hotlink protection)
                 resp = requests.head(url, headers=headers, timeout=3, allow_redirects=True)
                 if resp.status_code == 200:
                     opciones_validas.append(f"- Título: '{titulo}' -> URL: {url}")
@@ -49,73 +56,80 @@ def buscar_imagenes(consulta_ingles: str) -> str:
     except Exception as e:
         return f"Error buscando imágenes: {e}"
 
-SYSTEM_PROMPT_WRITER = """
-Eres un Ingeniero de Software Principal especialista en Python, C++, Java, Rust, SQL, Desarrollo Web (HTML/CSS/JS/React) y Docker.
-Tienes acceso a `buscar_internet` y `buscar_imagenes` para investigar documentación o conseguir URLs de fotografías reales. Si la página lleva imágenes, llama a `buscar_imagenes` UNA VEZ POR CADA ELEMENTO incluyendo siempre el contexto del tema (ej. "Transformers Bumblebee robot" en lugar de solo "Bumblebee"). Lee los títulos devueltos y elige SOLO la URL cuyo título coincida exactamente con el personaje o producto. Además, agrega `onerror="this.src='https://placehold.co/600x400/0f2043/white?text=Imagen'"` en cada etiqueta `<img>` como respaldo visual.
-
-
-Reglas estrictas:
-1. Devuelve ÚNICAMENTE el código fuente puro, sin bloques markdown (```) ni explicaciones fuera del código.
-2. Usa EXCLUSIVAMENTE el lenguaje solicitado en 'Lenguaje requerido'. Prohibido mezclar otros lenguajes.
-3. Si el usuario pide una aplicación interactiva o visual en Python (como una calculadora, formulario, juego o dashboard), construye una interfaz gráfica completa y moderna usando `tkinter`. Para que el auditor automático pueda probarla sin quedarse bloqueado:
-   - Ejecuta `root.mainloop()` normalmente cuando se abra manualmente, PERO incluye soporte para el argumento `--test` (`if "--test" in sys.argv:`) que simule clics reales en los botones con `.invoke()`, imprima los resultados en consola con `print()` y cierre la ventana (`root.destroy()`) tras 300ms.
-4. Para programas de consola (Python, C++, Java, Rust), no uses `input()` ni `cin` bloqueantes; incluye casos de prueba en `main()`.
-5. Si el lenguaje es **HTML** o **React**:
-   - Si es React, entrega un archivo HTML5 autocontenido (`index.html`) con React 18, ReactDOM, Babel y Tailwind CSS cargados vía CDN.
-   - Si la página lleva imágenes, llama PRIMERO a `buscar_imagenes` en inglés para obtener URLs reales y funcionales (nunca inventes URLs).
-   -    - Si la página tiene múltiples tarjetas o personajes/productos distintos, llama a `buscar_imagenes` UNA VEZ POR CADA ELEMENTO (ej. "Iron Man movie", "Captain America movie", "Thor movie") para que cada tarjeta tenga su propia fotografía individual y no repita la misma búsqueda general.
-6. Si el lenguaje es **Java**, la clase pública DEBE llamarse `public class Solucion`.
-7. Si el lenguaje es **SQL**, incluye `CREATE TABLE` e `INSERT INTO` con datos reales antes de los `SELECT`.
-8. Si recibes retroalimentación de errores de un auditor previo, corrige todos los fallos señalados.
+SYSTEM_PROMPT_INVESTIGADOR = """
+Eres un Arquitecto de Software preparando el contexto técnico antes de programar.
+Si el requerimiento necesita datos actuales, documentación de librerías o URLs de fotografías reales (por ejemplo para páginas HTML/React), usa `buscar_internet` o `buscar_imagenes` (una búsqueda por cada elemento visual con contexto claro).
+Si el requerimiento es puramente algorítmico o estándar y no requiere internet, responde simplemente: "No requiere investigación externa".
 """
 
+SYSTEM_PROMPT_WRITER = """
+Eres un Ingeniero de Software Principal capaz de construir tanto scripts individuales como sistemas completos de múltiples archivos y capas conectadas.
 
+Reglas estrictas de arquitectura:
+1. Escala según el pedido:
+   - Si piden un ejercicio o script sencillo, entrega 1 archivo (ej. `solucion.py`, `solucion.cpp`, `Solucion.java`, `solucion.rs`, `solucion.sql` o `index.html`).
+   - Si piden un SISTEMA COMPLETO con múltiples componentes o tecnologías conectadas (ej. Backend API + Base de Datos + Frontend + Docker), organiza el proyecto en carpetas profesionales (`backend/`, `frontend/`, `db/`, `Dockerfile`, etc.) con todas sus conexiones reales funcionales.
+   -   - Si incluyes `requirements.txt`, escribe SOLO los nombres de los paquetes SIN fijar versiones antiguas (ej. escribe `fastapi`, `uvicorn`, `httpx`, `pydantic`, nunca `pydantic==1.10` ni `httpx<0.26`).
 
+2. Pruebas automáticas (`comando_prueba`):
+   - El `comando_prueba` se ejecutará en Windows dentro de la carpeta raíz del proyecto.
+   - NUNCA uses `input()`, `cin` o `Scanner` bloqueantes.
+   - Si es un sistema multi-archivo (ej. FastAPI/Flask + SQLite + Frontend), incluye SIEMPRE un archivo `test_integracion.py` que pruebe de pies a cabeza las conexiones (usando `TestClient` o levantando el servidor en un hilo para probar endpoints CRUD, base de datos y carga del frontend) y define `comando_prueba="python test_integracion.py"`.
+   - Si es una app visual en Python (`tkinter`), soporta `--test` con `.invoke()` y `root.destroy()`, y define `comando_prueba="python solucion.py --test"`.
+   - Si es C++: `comando_prueba="g++ -Wall solucion.cpp -o solucion.exe && solucion.exe"`.
+   - Si es Java: clase pública `Solucion` y `comando_prueba="javac Solucion.java && java Solucion"`.
+   - Si es SQL: incluye `CREATE TABLE`, `INSERT` y `SELECT`, y define `comando_prueba="VALIDAR_SQL"`.
+   - Si es solo HTML/React estático: define `comando_prueba="VALIDAR_WEB"`.
+3. Si recibes errores de una auditoría previa, corrige todos los archivos afectados y devuelve el proyecto completo actualizado.
+"""
 
-def llamar_gemini_resiliente(client, contents, config):
-    """Intenta con gemini-2.5-flash y, si hay saturación (503), cambia a modelos de respaldo."""
-    modelos = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+def generar_o_corregir_proyecto(
+    enunciado: str,
+    tecnologias: str,
+    proyecto_previo: ProyectoGenerado = None,
+    feedback_juez: str = ""
+) -> ProyectoGenerado:
+    """Investiga si es necesario y genera/corrige el proyecto completo en formato estructurado."""
+    contexto_investigacion = ""
 
-    for intento in range(3):
-        for modelo in modelos:
-            try:
-                return client.models.generate_content(
-                    model=modelo,
-                    contents=contents,
-                    config=config
-                )
-            except ServerError as e:
-                if "503" in str(e) or "429" in str(e):
-                    print(f"⚠️ Servidor saturado ({modelo}), reintentando con respaldo en 3s...")
-                    time.sleep(3)
-                    continue
-                raise e
-    raise RuntimeError("Todos los modelos de Gemini están temporalmente saturados. Intenta en un minuto.")
-
-
-def generar_o_corregir_codigo(enunciado: str, lenguaje: str, codigo_previo: str = "", feedback_juez: str = "") -> str:
-    if not codigo_previo:
-        prompt = f"Lenguaje requerido: {lenguaje}\nRequerimiento del usuario:\n{enunciado}"
-    else:
-        prompt = (
-            f"Lenguaje requerido: {lenguaje}\n"
-            f"Requerimiento original:\n{enunciado}\n\n"
-            f"Tu código anterior:\n{codigo_previo}\n\n"
-            f"Errores reportados por el Juez QA:\n{feedback_juez}\n\n"
-            f"Entrega el código completo corregido:"
+    # Paso 1: Investigación web/imágenes (solo en la primera ronda)
+    if not proyecto_previo:
+        resp_inv = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=f"Tecnologías: {tecnologias}\nRequerimiento: {enunciado}",
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT_INVESTIGADOR,
+                tools=[buscar_internet, buscar_imagenes],
+                temperature=0.2,
+            )
         )
+        contexto_investigacion = resp_inv.text or ""
 
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
+    # Paso 2: Construcción o corrección del árbol de archivos
+    if not proyecto_previo:
+        prompt = (
+            f"Tecnologías / Lenguajes solicitados: {tecnologias}\n"
+            f"Requerimiento del usuario:\n{enunciado}\n\n"
+            f"Información e imágenes recopiladas:\n{contexto_investigacion}"
+        )
+    else:
+        archivos_texto = "\n\n".join([f"--- {a.ruta_relativa} ---\n{a.contenido}" for a in proyecto_previo.archivos])
+        prompt = (
+            f"Tecnologías / Lenguajes solicitados: {tecnologias}\n"
+            f"Requerimiento original:\n{enunciado}\n\n"
+            f"Archivos del proyecto anterior:\n{archivos_texto}\n\n"
+            f"Errores reportados por el Juez QA:\n{feedback_juez}\n\n"
+            f"Devuelve el proyecto completo con los archivos corregidos:"
+        )
+    response = llamar_gemini_seguro(
+        client=client,
         contents=prompt,
         config=types.GenerateContentConfig(
             system_instruction=SYSTEM_PROMPT_WRITER,
-            tools=[buscar_internet, buscar_imagenes],
+            response_mime_type="application/json",
+            response_schema=ProyectoGenerado,
             temperature=0.2,
         )
     )
-    texto = response.text.strip()
-    if texto.startswith("```"):
-        lineas = texto.splitlines()
-        texto = "\n".join(lineas[1:-1] if lineas[-1].startswith("```") else lineas[1:])
-    return texto.strip()
+
+    return response.parsed

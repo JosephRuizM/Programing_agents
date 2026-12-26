@@ -3,6 +3,8 @@ import re
 import sqlite3
 import subprocess
 import sys
+from writter.agent import ProyectoGenerado
+from resilence import llamar_gemini_seguro
 
 MAPA_PAQUETES_PIP = {
     "cv2": "opencv-python",
@@ -11,175 +13,169 @@ MAPA_PAQUETES_PIP = {
     "yaml": "PyYAML",
     "bs4": "beautifulsoup4",
     "dotenv": "python-dotenv",
-    "genai": "google-genai"
+    "genai": "google-genai",
+    "fastapi": "fastapi",
+    "uvicorn": "uvicorn",
+    "httpx": "httpx",
+    "pytest": "pytest"
 }
 
 def _obtener_python_aislado(ruta_proyecto: str) -> str:
-    venv_dir = os.path.join(ruta_proyecto, ".venv")
+    venv_dir = os.path.abspath(os.path.join(ruta_proyecto, ".venv"))
     python_exe = os.path.join(venv_dir, "Scripts", "python.exe") if os.name == "nt" else os.path.join(venv_dir, "bin", "python")
     if not os.path.exists(python_exe):
-        print(f"📦 [Entorno] Creando entorno virtual aislado en '{venv_dir}'...")
+        print(f" [Entorno] Creando entorno virtual aislado en '{venv_dir}'...")
         subprocess.run([sys.executable, "-m", "venv", venv_dir], check=True)
     return python_exe
 
 def _instalar_paquete(python_exe: str, nombre_modulo: str) -> bool:
     paquete_pip = MAPA_PAQUETES_PIP.get(nombre_modulo, nombre_modulo)
-    print(f"⬇️  [Auto-Setup] Librería '{nombre_modulo}' no encontrada. Instalando '{paquete_pip}'...")
+    print(f"️  [Auto-Setup] Librería '{nombre_modulo}' no encontrada. Instalando '{paquete_pip}'...")
     resultado = subprocess.run([python_exe, "-m", "pip", "install", paquete_pip], capture_output=True, text=True, timeout=180)
     return resultado.returncode == 0
 
-def _ejecutar_comando(cmd: list[str], etapa: str, timeout: int = 15, cwd: str = None) -> dict:
-    try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
-        return {
-            "exito_tecnico": res.returncode == 0,
-            "etapa": etapa,
-            "salida": res.stdout,
-            "errores": res.stderr
-        }
-    except FileNotFoundError:
-        return {
-            "exito_tecnico": False,
-            "etapa": etapa,
-            "salida": "",
-            "errores": f"ERROR DE SISTEMA: No se encontró '{cmd[0]}' en el PATH de Windows."
-        }
-    except subprocess.TimeoutExpired:
-        return {
-            "exito_tecnico": False,
-            "etapa": etapa,
-            "salida": "",
-            "errores": f"TIMEOUT: El proceso superó los {timeout} segundos."
-        }
-
-def guardar_y_ejecutar_codigo(codigo: str, lenguaje: str, ruta_proyecto: str = "workspace") -> dict:
-    """Guarda, compila, ejecuta o valida código en Python, C++, Java, Rust, SQL, Web (HTML/JS/React) y Docker."""
+def escribir_y_probar_proyecto(proyecto: ProyectoGenerado, ruta_proyecto: str) -> dict:
+    """Crea todas las carpetas y archivos del proyecto, instala dependencias y ejecuta el comando de prueba."""
     os.makedirs(ruta_proyecto, exist_ok=True)
-    lang = lenguaje.lower().strip()
+    ruta_abs = os.path.abspath(ruta_proyecto)
 
-    # 1. C++
-    if lang in ["cpp", "c++"]:
-        src = os.path.join(ruta_proyecto, "solucion.cpp")
-        exe = os.path.join(ruta_proyecto, "solucion.exe")
-        with open(src, "w", encoding="utf-8") as f:
-            f.write(codigo)
-        comp = _ejecutar_comando(["g++", "-Wall", "-Wextra", src, "-o", exe], "Compilación C++ (g++)")
-        if not comp["exito_tecnico"]:
-            return comp
-        return _ejecutar_comando([exe], "Ejecución C++", timeout=10)
+    # 1. Escribir todos los archivos en sus rutas relativas
+    rutas_creadas = []
+    for archivo in proyecto.archivos:
+        ruta_completa = os.path.join(ruta_abs, archivo.ruta_relativa)
+        os.makedirs(os.path.dirname(ruta_completa), exist_ok=True)
+        with open(ruta_completa, "w", encoding="utf-8") as f:
+            f.write(archivo.contenido)
+        rutas_creadas.append(archivo.ruta_relativa)
 
-    # 2. JAVA
-    elif lang == "java":
-        src = os.path.join(ruta_proyecto, "Solucion.java")
-        with open(src, "w", encoding="utf-8") as f:
-            f.write(codigo)
-        comp = _ejecutar_comando(["javac", "Solucion.java"], "Compilación Java (javac)", cwd=ruta_proyecto)
-        if not comp["exito_tecnico"]:
-            return comp
-        return _ejecutar_comando(["java", "Solucion"], "Ejecución Java", timeout=10, cwd=ruta_proyecto)
+    print(f" [Archivos generados]: {', '.join(rutas_creadas)}")
+    cmd = proyecto.comando_prueba.strip()
 
-    # 3. RUST
-    elif lang in ["rust", "rs"]:
-        src = os.path.join(ruta_proyecto, "solucion.rs")
-        exe = os.path.join(ruta_proyecto, "solucion_rs.exe")
-        with open(src, "w", encoding="utf-8") as f:
-            f.write(codigo)
-        comp = _ejecutar_comando(["rustc", src, "-o", exe], "Compilación Rust (rustc)")
-        if not comp["exito_tecnico"]:
-            return comp
-        return _ejecutar_comando([exe], "Ejecución Rust", timeout=10)
-
-    # 4. SQL (SQLite, PostgreSQL, MySQL)
-    elif lang in ["sql", "sqlite", "postgres", "postgresql", "mysql"]:
-        src = os.path.join(ruta_proyecto, "solucion.sql")
-        with open(src, "w", encoding="utf-8") as f:
-            f.write(codigo)
+    # 2. Validación especial para SQL puro
+    if cmd == "VALIDAR_SQL":
+        archivo_sql = next((a for a in proyecto.archivos if a.ruta_relativa.endswith(".sql")), None)
+        if not archivo_sql:
+            return {"exito_tecnico": False, "etapa": "SQL", "salida": "", "errores": "No se encontró archivo .sql"}
         try:
             conn = sqlite3.connect(":memory:")
             cursor = conn.cursor()
-            sentencias = [s.strip() for s in codigo.split(";") if s.strip()]
+            sentencias = [s.strip() for s in archivo_sql.contenido.split(";") if s.strip()]
             salida_filas = []
             for stmt in sentencias:
                 cursor.execute(stmt)
-                if stmt.upper().startswith("SELECT") or stmt.upper().startswith("WITH"):
+                if stmt.upper().startswith(("SELECT", "WITH")):
                     filas = cursor.fetchall()
-                    columnas = [desc[0] for desc in cursor.description] if cursor.description else []
-                    salida_filas.append(f"Columnas: {columnas}\nFilas ({len(filas)}): {filas[:10]}")
-            conn.commit()
+                    cols = [d[0] for d in cursor.description] if cursor.description else []
+                    salida_filas.append(f"Columnas: {cols} | Filas ({len(filas)}): {filas[:8]}")
             conn.close()
-            return {
-                "exito_tecnico": True,
-                "etapa": f"Ejecución SQL ({lang.upper()})",
-                "salida": "\n".join(salida_filas) if salida_filas else "Script DDL/DML ejecutado sin errores.",
-                "errores": ""
-            }
+            return {"exito_tecnico": True, "etapa": "Ejecución SQL", "salida": "\n".join(salida_filas) or "SQL válido.", "errores": ""}
         except Exception as e:
-            return {
-                "exito_tecnico": False,
-                "etapa": f"Ejecución SQL ({lang.upper()})",
-                "salida": "",
-                "errores": f"Error SQL: {e}"
-            }
+            return {"exito_tecnico": False, "etapa": "Ejecución SQL", "salida": "", "errores": f"Error SQL: {e}"}
 
-    # 5. DESARROLLO WEB (HTML, CSS, JS, React)
-    elif lang in ["html", "css", "js", "javascript", "react", "jsx"]:
-        ext_map = {
-            "html": "index.html",
-            "css": "styles.css",
-            "js": "script.js",
-            "javascript": "script.js",
-            "react": "index.html",
-            "jsx": "index.html"
-        }
-        nombre_web = ext_map.get(lang, "index.html")
-        src = os.path.join(ruta_proyecto, nombre_web)
-        with open(src, "w", encoding="utf-8") as f:
-            f.write(codigo)
-
-        if lang in ["js", "javascript"]:
-            check = _ejecutar_comando(["node", "--check", src], "Validación Sintaxis JS (Node)")
-            if "No se encontró" not in check["errores"]:
-                return check
-
+    # 3. Validación especial para Web estática pura
+    if cmd == "VALIDAR_WEB":
         return {
             "exito_tecnico": True,
-            "etapa": f"Generación Web ({lang.upper()})",
-            "salida": f"Archivo '{nombre_web}' guardado correctamente ({len(codigo.splitlines())} líneas) con imágenes verificadas.",
+            "etapa": "Generación Web",
+            "salida": f"Archivos web generados correctamente: {', '.join(rutas_creadas)}",
             "errores": ""
         }
 
-    # 6. DOCKER
-    elif lang in ["docker", "dockerfile"]:
-        src = os.path.join(ruta_proyecto, "Dockerfile")
-        with open(src, "w", encoding="utf-8") as f:
-            f.write(codigo)
-        if "FROM " not in codigo.upper():
-            return {
-                "exito_tecnico": False,
-                "etapa": "Validación Dockerfile",
-                "salida": "",
-                "errores": "Dockerfile inválido: falta la instrucción obligatoria 'FROM'."
-            }
-        return {
-            "exito_tecnico": True,
-            "etapa": "Validación Dockerfile",
-            "salida": "Dockerfile guardado con estructura válida.",
-            "errores": ""
-        }
-
-    # 7. PYTHON (Con entorno aislado, auto-instalación y bandera --test para GUIs)
+    # 4. Ejecución de comandos reales (Python aislado, C++, Java, Rust, Tests de Integración)
+    usa_python = "python" in cmd or "pytest" in cmd
+    if usa_python:
+        python_aislado = _obtener_python_aislado(ruta_abs)
+        req_file = os.path.join(ruta_abs, "requirements.txt")
+        if os.path.exists(req_file):
+            print(" [Auto-Setup] Instalando dependencias desde requirements.txt...")
+            subprocess.run(
+                [python_aislado, "-m", "pip", "install", "-r", req_file],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180
+            )
+        cmd_ejecutable = re.sub(r'^\s*python\b', lambda _: f'"{python_aislado}"', cmd)
+        if cmd_ejecutable.startswith("pytest"):
+            cmd_ejecutable = f'"{python_aislado}" -m ' + cmd_ejecutable
     else:
-        src = os.path.join(ruta_proyecto, "solucion.py")
-        with open(src, "w", encoding="utf-8") as f:
-            f.write(codigo)
+        cmd_ejecutable = cmd
 
-        python_aislado = _obtener_python_aislado(ruta_proyecto)
-        for _ in range(3):
-            ejecucion = _ejecutar_comando([python_aislado, src, "--test"], "Ejecución Python (Entorno Aislado)", timeout=120)
-            match = re.search(r"No module named '([^']+)'", ejecucion["errores"])
-            if not ejecucion["exito_tecnico"] and match:
-                modulo_faltante = match.group(1).split(".")[0]
-                if _instalar_paquete(python_aislado, modulo_faltante):
-                    continue
-            return ejecucion
-        return ejecucion
+    for _ in range(5):
+        try:
+            res = subprocess.run(
+                cmd_ejecutable,
+                shell=True,
+                cwd=ruta_abs,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120
+            )
+        except subprocess.TimeoutExpired:
+            return {"exito_tecnico": False, "etapa": "Ejecución", "salida": "",
+                    "errores": "TIMEOUT: La prueba superó los 120 segundos."}
+
+        salida_combinada = (res.stdout or "") + "\n" + (res.stderr or "")
+        match = re.search(r"No module named '([^']+)'", salida_combinada)
+
+        if res.returncode != 0 and usa_python and match:
+            modulo_faltante = match.group(1).split(".")[0]
+            if _instalar_paquete(python_aislado, modulo_faltante):
+                continue
+
+        if res.returncode != 0 and (
+                "no se reconoce como un comando" in salida_combinada.lower() or "not recognized" in salida_combinada.lower()):
+            return {
+                "exito_tecnico": False,
+                "etapa": "Entorno / Compilador",
+                "salida": res.stdout,
+                "errores": f"ERROR DE SISTEMA: Falta herramienta/compilador en Windows para ejecutar '{cmd}'. Detalle: {res.stderr}"
+            }
+
+        return {
+            "exito_tecnico": res.returncode == 0,
+            "etapa": f"Ejecución ({cmd})",
+            "salida": res.stdout,
+            "errores": res.stderr
+        }
+
+    return {"exito_tecnico": False, "etapa": "Ejecución", "salida": "", "errores": res.stderr}
+
+    # Hasta 5 ciclos de auto-instalación si un proyecto completo importa varias librerías (ej. fastapi + httpx + sqlalchemy)
+    for _ in range(5):
+        try:
+            res = subprocess.run(
+                cmd_ejecutable,
+                shell=True,
+                cwd=ruta_abs,
+                capture_output=True,
+                text=True,
+                timeout=120
+            )
+        except subprocess.TimeoutExpired:
+            return {"exito_tecnico": False, "etapa": "Ejecución", "salida": "", "errores": "TIMEOUT: La prueba superó los 120 segundos."}
+
+        salida_combinada = (res.stdout or "") + "\n" + (res.stderr or "")
+        match = re.search(r"No module named '([^']+)'", salida_combinada)
+
+        if res.returncode != 0 and usa_python and match:
+            modulo_faltante = match.group(1).split(".")[0]
+            if _instalar_paquete(python_aislado, modulo_faltante):
+                continue
+
+        # Detectar si falta un compilador en Windows (g++, javac, rustc)
+        if res.returncode != 0 and ("no se reconoce como un comando" in salida_combinada.lower() or "not recognized" in salida_combinada.lower()):
+            return {
+                "exito_tecnico": False,
+                "etapa": "Entorno / Compilador",
+                "salida": res.stdout,
+                "errores": f"ERROR DE SISTEMA: Falta herramienta/compilador en Windows para ejecutar '{cmd}'. Detalle: {res.stderr}"
+            }
+
+        return {
+            "exito_tecnico": res.returncode == 0,
+            "etapa": f"Ejecución ({cmd})",
+            "salida": res.stdout,
+            "errores": res.stderr
+        }
+
+    return {"exito_tecnico": False, "etapa": "Ejecución", "salida": "", "errores": res.stderr}
